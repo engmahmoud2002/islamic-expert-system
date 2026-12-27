@@ -1,5 +1,6 @@
 
 import streamlit as st
+from knowledge_base import get_ruling
 
 st.set_page_config(
     page_title="Islamic Expert System",
@@ -8,8 +9,8 @@ st.set_page_config(
 )
 
 st.title("Islamic Jurisprudence Expert System")
-
 st.subheader("Bank Transactions")
+
 st.write(
     "An expert system for analyzing Islamic "
     "jurisprudential rulings according to the "
@@ -22,8 +23,6 @@ issue = st.selectbox(
     "Select an Issue:",
     [
         "Bank Interest",
-        "Islamic Banking",
-        "Bank Loans",
         "Bank Deposits"
     ]
 )
@@ -39,17 +38,34 @@ madhhab = st.selectbox(
 )
 
 if st.button("Show Ruling"):
-    st.info(
-        "The knowledge base is being prepared. "
-        "Verified rulings and references will "
-        "be added in the next stage."
-    )
+
+    result = get_ruling(issue, madhhab)
+
+    if result:
+
+        st.success("Ruling: " + result["ruling"])
+
+        st.subheader("Explanation")
+        st.write(result["explanation"])
+
+        st.subheader("Arabic Fatwa")
+        st.write(result["arabic_fatwa"])
+
+        st.subheader("Reference")
+        st.write(result["source"])
+
+        st.markdown(
+            f"[View Source]({result['source_url']})"
+        )
+
+        st.warning(result["madhhab_note"])
+
+    else:
+        st.error("No verified ruling found.")
 
 st.divider()
 
-st.caption(
-    "AI 101 - Artificial Intelligence Project"
-)
+st.caption("AI 101 - Artificial Intelligence Project")
 
 st.caption(
     "This system analyzes existing jurisprudential "
