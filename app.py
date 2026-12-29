@@ -11,7 +11,7 @@ import streamlit as st
 
 st.set_page_config(
     page_title="Islamic Jurisprudence Expert System",
-    page_icon="ðŸ“š",
+    page_icon="📚",
     layout="wide",
 )
 
@@ -57,12 +57,26 @@ def as_bool(value):
     return None
 
 
+def values_equal(left, right):
+    """Compare values while treating common Yes/No and True/False values equally."""
+    left_bool = as_bool(left)
+    right_bool = as_bool(right)
+
+    if left_bool is not None or right_bool is not None:
+        return (
+            left_bool is not None
+            and right_bool is not None
+            and left_bool == right_bool
+        )
+
+    return normalize_value(left) == normalize_value(right)
+
+
 # -----------------------------
 # Load the Excel knowledge base
 # -----------------------------
 
 @st.cache_data
-
 def load_knowledge_base():
     if not EXCEL_FILE.exists():
         raise FileNotFoundError(f"Excel file not found: {EXCEL_FILE}")
@@ -87,17 +101,28 @@ def load_knowledge_base():
     required_rule_columns = {
         "Rule_ID", "Rule_Name", "IF_Condition", "THEN_Result", "Knowledge_ID"
     }
+    required_madhhab_columns = {
+        "Madhhab", "Rule_ID", "IF_Condition", "THEN_Result"
+    }
 
     missing_knowledge = required_knowledge_columns - set(knowledge.columns)
     missing_rules = required_rule_columns - set(rules.columns)
+    missing_madhhab = required_madhhab_columns - set(madhhab_rules.columns)
 
     if missing_knowledge:
         raise ValueError(
-            "Knowledge_Base is missing columns: " + ", ".join(sorted(missing_knowledge))
+            "Knowledge_Base is missing columns: "
+            + ", ".join(sorted(missing_knowledge))
         )
     if missing_rules:
         raise ValueError(
-            "Inference_Rules is missing columns: " + ", ".join(sorted(missing_rules))
+            "Inference_Rules is missing columns: "
+            + ", ".join(sorted(missing_rules))
+        )
+    if missing_madhhab:
+        raise ValueError(
+            "Madhhab_Rules is missing columns: "
+            + ", ".join(sorted(missing_madhhab))
         )
 
     return knowledge, rules, madhhab_rules
@@ -134,7 +159,6 @@ def tokenize_condition(condition):
     while position < len(condition):
         match = TOKEN_PATTERN.match(condition, position)
         if not match:
-            # Only whitespace may remain at the end.
             if condition[position:].strip() == "":
                 break
             raise ValueError(
@@ -217,7 +241,7 @@ class ConditionParser:
             left = self.facts.get(field)
             if left is None:
                 return False
-            return any(self.values_equal(left, choice) for choice in choices)
+            return any(values_equal(left, choice) for choice in choices)
 
         right = self.parse_value()
         left = self.facts.get(field)
@@ -225,9 +249,9 @@ class ConditionParser:
             return False
 
         if operator in ("=", "=="):
-            return self.values_equal(left, right)
+            return values_equal(left, right)
         if operator == "!=":
-            return not self.values_equal(left, right)
+            return not values_equal(left, right)
 
         try:
             left_number = float(left)
@@ -262,21 +286,10 @@ class ConditionParser:
             number = float(token)
             return int(number) if number.is_integer() else number
 
-        # In expressions such as new_amount > old_amount, resolve a
-        # right-hand identifier from facts when it is an existing field.
         if token in self.facts:
             return self.facts[token]
 
-        # Otherwise it is a literal, e.g. current_account or term.
         return normalize_value(token)
-
-@staticmethod
-    def values_equal(left, right):
-        left_bool = as_bool(left)
-        right_bool = as_bool(right)
-        if left_bool is not None or right_bool is not None:
-            return left_bool is not None and right_bool is not None and left_bool == right_bool
-        return normalize_value(left) == normalize_value(right)
 
 
 def evaluate_condition(condition, facts):
@@ -290,7 +303,12 @@ def evaluate_condition(condition, facts):
 # Convert the current UI answers into rule facts
 # -----------------------------
 
-def build_transaction_facts( account_type, principal_guaranteed, return_type, mudarabah, ):
+def build_transaction_facts(
+    account_type,
+    principal_guaranteed,
+    return_type,
+    mudarabah,
+):
     is_current = account_type == "Current / Demand Account"
     is_deposit = account_type == "Term / Savings Deposit"
     is_investment = account_type == "Investment Account"
@@ -298,12 +316,13 @@ def build_transaction_facts( account_type, principal_guaranteed, return_type, mu
 
     fixed_interest = return_type == "Fixed / Pre-agreed Interest"
     actual_profit = return_type == "Actual Profit Share"
-    debt_extension_amount = return_type == "Additional Amount for Extending Debt"
+    debt_extension_amount = (
+        return_type == "Additional Amount for Extending Debt"
+    )
     capital_guarantee = principal_guaranteed == "Yes"
     mudarabah_yes = mudarabah == "Yes"
 
-    # A Mudarabah claim is relevant only to investment/deposit products;
-    # an unrelated Yes answer must not trigger a Mudarabah rule on a debt case.
+    # A Mudarabah claim is relevant only to investment/deposit products.
     mudarabah_product = (is_investment or is_deposit) and mudarabah_yes
 
     facts = {
@@ -315,14 +334,23 @@ def build_transaction_facts( account_type, principal_guaranteed, return_type, mu
             "other"
         ),
         "deposit_type": "term" if is_deposit else None,
-        # Current accounts are repayable on demand by their nature.
-        "bank_repayment_obligation": True if is_current else (capital_guarantee if principal_guaranteed != "Not Sure" else None),
+        "bank_repayment_obligation": (
+            True if is_current else
+            capital_guarantee if principal_guaranteed != "Not Sure" else
+            None
+        ),
         "stipulated_interest": fixed_interest,
-        "genuine_mudarabah": bool(mudarabah_product and actual_profit and not capital_guarantee),
-        "bank_guarantees_capital": capital_guarantee if principal_guaranteed != "Not Sure" else None,
+        "genuine_mudarabah": bool(
+            mudarabah_product and actual_profit and not capital_guarantee
+        ),
+        "bank_guarantees_capital": (
+            capital_guarantee if principal_guaranteed != "Not Sure" else None
+        ),
         "claimed_mudarabah": mudarabah_product,
         "fixed_guaranteed_return": fixed_interest,
-        "capital_guarantee_by_mudarib": bool(mudarabah_product and capital_guarantee),
+        "capital_guarantee_by_mudarib": bool(
+            mudarabah_product and capital_guarantee
+        ),
         "debt_due": is_debt,
         "extension_of_term": debt_extension_amount,
         "extra_amount_for_extension": debt_extension_amount,
@@ -343,6 +371,7 @@ def build_transaction_facts( account_type, principal_guaranteed, return_type, mu
 
 def infer_rules(facts, rules_table):
     matched = []
+
     for _, rule in rules_table.iterrows():
         rule_id = clean_value(rule.get("Rule_ID"))
         knowledge_id = clean_value(rule.get("Knowledge_ID"))
@@ -355,18 +384,20 @@ def infer_rules(facts, rules_table):
             if evaluate_condition(condition, facts):
                 matched.append((rule_id, knowledge_id, rule))
         except Exception as error:
-            # A malformed rule should not crash the whole application.
-            st.warning(f"Rule {rule_id} could not be evaluated: {error}")
+            st.warning(
+                f"Rule {rule_id} could not be evaluated: {error}"
+            )
 
-    # R012 is a knowledge-base safeguard. Use it when the user explicitly
-    # indicates missing information, or when no specific rule matches.
+    # R012 is a safeguard when no specific rule matches.
     if not matched:
         fallback = rules_table[
             rules_table["Rule_ID"].astype(str).str.strip() == "R012"
         ]
         if not fallback.empty:
             rule = fallback.iloc[0]
-            matched.append(("R012", clean_value(rule.get("Knowledge_ID")), rule))
+            matched.append(
+                ("R012", clean_value(rule.get("Knowledge_ID")), rule)
+            )
 
     return matched
 
@@ -375,19 +406,28 @@ def infer_madhhab_rule(facts, selected_madhhab, madhhab_rules_table):
     """Evaluate only rules explicitly assigned to the selected madhhab."""
     if madhhab_rules_table is None or madhhab_rules_table.empty:
         return []
+
     selected = madhhab_rules_table[
-        madhhab_rules_table["Madhhab"].astype(str).str.strip() == selected_madhhab
+        madhhab_rules_table["Madhhab"].astype(str).str.strip()
+        == selected_madhhab
     ]
+
     matched = []
     for _, rule in selected.iterrows():
         condition = clean_value(rule.get("IF_Condition"))
         if not condition:
             continue
+
         try:
             if evaluate_condition(condition, facts):
                 matched.append(rule)
         except Exception as error:
-            st.warning(f"Madhhab rule {clean_value(rule.get('Rule_ID'))} could not be evaluated: {error}")
+            st.warning(
+                "Madhhab rule "
+                f"{clean_value(rule.get('Rule_ID'))} "
+                f"could not be evaluated: {error}"
+            )
+
     return matched
 
 
@@ -397,7 +437,8 @@ def infer_madhhab_rule(facts, selected_madhhab, madhhab_rules_table):
 
 def get_knowledge_record(knowledge_id):
     rows = knowledge_base[
-        knowledge_base["Knowledge_ID"].astype(str).str.strip() == str(knowledge_id).strip()
+        knowledge_base["Knowledge_ID"].astype(str).str.strip()
+        == str(knowledge_id).strip()
     ]
     return None if rows.empty else rows.iloc[0]
 
@@ -405,6 +446,7 @@ def get_knowledge_record(knowledge_id):
 def display_field(record, column, label):
     if record is None or column not in record.index:
         return
+
     value = clean_value(record.get(column))
     if value:
         st.write(f"**{label}:** {value}")
@@ -468,7 +510,10 @@ st.subheader("Madhhab-Specific Loan Rule")
 stipulated_benefit = st.selectbox(
     "Does the loan contract explicitly stipulate a benefit or extra return for the lender?",
     ["No", "Yes", "Not Sure"],
-    help="This question checks a classical rule shared by the four schools. It is separate from contemporary Academy resolutions.",
+    help=(
+        "This question checks a classical rule shared by the four schools. "
+        "It is separate from contemporary Academy resolutions."
+    ),
 )
 
 if st.button("Analyze Transaction", type="primary"):
@@ -478,43 +523,90 @@ if st.button("Analyze Transaction", type="primary"):
         return_type,
         mudarabah,
     )
-    facts["stipulated_lender_benefit"] = (stipulated_benefit == "Yes")
+    facts["stipulated_lender_benefit"] = (
+        stipulated_benefit == "Yes"
+    )
+
     applied_rules = infer_rules(facts, inference_rules)
-    selected_madhhab_rules = infer_madhhab_rule(facts, madhhab, madhhab_rules)
+    selected_madhhab_rules = infer_madhhab_rule(
+        facts,
+        madhhab,
+        madhhab_rules,
+    )
 
     st.header("Expert System Analysis")
     st.write(f"**Selected Madhhab:** {madhhab}")
     st.write(f"**Transaction Type:** {account_type}")
-    st.write(f"**Contemporary / General Rules Matched:** {len(applied_rules)}")
+    st.write(
+        f"**Contemporary / General Rules Matched:** {len(applied_rules)}"
+    )
     st.divider()
 
     st.subheader(f"Selected Madhhab Analysis: {madhhab}")
+
     if selected_madhhab_rules:
         for school_rule in selected_madhhab_rules:
             st.success(clean_value(school_rule.get("THEN_Result")))
-            st.write(f"**Madhhab Rule ID:** {clean_value(school_rule.get('Rule_ID'))}")
-            st.write(f"**Issue:** {clean_value(school_rule.get('Issue'))}")
-            st.write(f"**IF condition:** {clean_value(school_rule.get('IF_Condition'))}")
-            st.write(f"**Classical references:** {clean_value(school_rule.get('Classical_References'))}")
-            st.write(f"**Comparative source:** {clean_value(school_rule.get('Comparative_Source'))}")
-            st.caption(clean_value(school_rule.get("Evidence_Status")))
+            st.write(
+                f"**Madhhab Rule ID:** "
+                f"{clean_value(school_rule.get('Rule_ID'))}"
+            )
+            st.write(
+                f"**Issue:** {clean_value(school_rule.get('Issue'))}"
+            )
+            st.write(
+                f"**IF condition:** "
+                f"{clean_value(school_rule.get('IF_Condition'))}"
+            )
+            st.write(
+                f"**Classical references:** "
+                f"{clean_value(school_rule.get('Classical_References'))}"
+            )
+            st.write(
+                f"**Comparative source:** "
+                f"{clean_value(school_rule.get('Comparative_Source'))}"
+            )
+            st.caption(
+                clean_value(school_rule.get("Evidence_Status"))
+            )
     elif stipulated_benefit == "Not Sure":
-        st.info("The loan-benefit fact is uncertain. No madhhab-specific rule was triggered.")
+        st.info(
+            "The loan-benefit fact is uncertain. "
+            "No madhhab-specific rule was triggered."
+        )
     else:
         st.info(
-            f"No verified madhhab-specific rule in the current knowledge base was triggered for {madhhab}. "
-            "This does not mean the transaction is permissible; it means the current database has no matching school-specific rule."
+            f"No verified madhhab-specific rule in the current "
+            f"knowledge base was triggered for {madhhab}. "
+            "This does not mean the transaction is permissible; "
+            "it means the current database has no matching "
+            "school-specific rule."
         )
 
     st.divider()
-    st.subheader("Contemporary Collective Resolutions / General Rules")
-    for index, (rule_id, knowledge_id, rule_record) in enumerate(applied_rules, start=1):
+    st.subheader(
+        "Contemporary Collective Resolutions / General Rules"
+    )
+
+    for index, (rule_id, knowledge_id, rule_record) in enumerate(
+        applied_rules,
+        start=1,
+    ):
         knowledge_record = get_knowledge_record(knowledge_id)
+
         st.subheader(f"Result {index}")
         st.write(f"**Applied Rule:** {rule_id}")
         display_field(rule_record, "Rule_Name", "Rule Name")
-        display_field(rule_record, "IF_Condition", "Rule Condition")
-        display_field(rule_record, "THEN_Result", "Rule Result")
+        display_field(
+            rule_record,
+            "IF_Condition",
+            "Rule Condition",
+        )
+        display_field(
+            rule_record,
+            "THEN_Result",
+            "Rule Result",
+        )
 
         if knowledge_record is not None:
             display_field(
@@ -522,41 +614,76 @@ if st.button("Analyze Transaction", type="primary"):
                 "Fiqh_Classification_or_Ruling",
                 "Fiqh Classification / Ruling",
             )
-            explanation = clean_value(knowledge_record.get("English_Explanation"))
+
+            explanation = clean_value(
+                knowledge_record.get("English_Explanation")
+            )
             if explanation:
                 st.write("**Explanation:**")
                 st.write(explanation)
 
-            arabic_summary = clean_value(knowledge_record.get("Arabic_Source_Summary"))
+            arabic_summary = clean_value(
+                knowledge_record.get("Arabic_Source_Summary")
+            )
             if arabic_summary:
                 st.write("**Arabic Source Summary:**")
                 st.write(arabic_summary)
 
-            display_field(knowledge_record, "Authority_Name", "Authority")
-            display_field(knowledge_record, "Source_Title", "Source Title")
-            display_field(knowledge_record, "Resolution_or_Section", "Resolution / Section")
+            display_field(
+                knowledge_record,
+                "Authority_Name",
+                "Authority",
+            )
+            display_field(
+                knowledge_record,
+                "Source_Title",
+                "Source Title",
+            )
+            display_field(
+                knowledge_record,
+                "Resolution_or_Section",
+                "Resolution / Section",
+            )
 
-            source_url = clean_value(knowledge_record.get("Official_Source_URL"))
+            source_url = clean_value(
+                knowledge_record.get("Official_Source_URL")
+            )
             if source_url:
-                urls = [url.strip() for url in source_url.split(";") if url.strip()]
-                links = " | ".join(f"[Open Source {i + 1}]({url})" for i, url in enumerate(urls))
+                urls = [
+                    url.strip()
+                    for url in source_url.split(";")
+                    if url.strip()
+                ]
+                links = " | ".join(
+                    f"[Open Source {i + 1}]({url})"
+                    for i, url in enumerate(urls)
+                )
                 st.markdown(f"**Source Link:** {links}")
 
-            display_field(knowledge_record, "Evidence_Status", "Evidence Status")
-            attribution_note = clean_value(knowledge_record.get("Madhhab_Attribution_Note"))
+            display_field(
+                knowledge_record,
+                "Evidence_Status",
+                "Evidence Status",
+            )
+
+            attribution_note = clean_value(
+                knowledge_record.get("Madhhab_Attribution_Note")
+            )
             if attribution_note:
                 st.caption(attribution_note)
         else:
             st.warning(
-                f"Knowledge record {knowledge_id} was not found in the Excel Knowledge_Base sheet."
+                f"Knowledge record {knowledge_id} was not found "
+                "in the Excel Knowledge_Base sheet."
             )
 
         st.divider()
 
     st.info(
-        "The selected Madhhab now filters the separate Madhhab_Rules sheet. "
-        "Contemporary International Islamic Fiqh Academy resolutions remain a "
-        "separate collective-authority layer and are not attributed to a school."
+        "The selected Madhhab filters the separate Madhhab_Rules sheet. "
+        "Contemporary International Islamic Fiqh Academy resolutions "
+        "remain a separate collective-authority layer and are not "
+        "attributed to a school."
     )
     st.caption(
         "The system provides rule-based analysis of documented rulings. "
