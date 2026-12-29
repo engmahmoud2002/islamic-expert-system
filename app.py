@@ -1,194 +1,408 @@
-
-import streamlit as st
-import pandas as pd
+import re
 from pathlib import Path
 
+import pandas as pd
+import streamlit as st
 
-# ==========================================
-# Islamic Jurisprudence Expert System
-# Bank Transactions
-# ==========================================
+# ============================================================
+# Islamic Jurisprudence Expert System - Data-driven version
+# Rules are read and evaluated from database1.xlsx.
+# ============================================================
 
 st.set_page_config(
     page_title="Islamic Jurisprudence Expert System",
     page_icon="📚",
-    layout="wide"
+    layout="wide",
 )
-
-
-# ==========================================
-# Load Knowledge Base from Excel
-# ==========================================
 
 EXCEL_FILE = Path(__file__).parent / "database1.xlsx"
 
 
+# -----------------------------
+# General utilities
+# -----------------------------
+
+def is_missing(value):
+    try:
+        return pd.isna(value)
+    except (TypeError, ValueError):
+        return False
+
+
+def clean_value(value):
+    if is_missing(value):
+        return ""
+    return str(value).strip()
+
+
+def normalize_value(value):
+    """Normalize text values for reliable comparisons."""
+    if isinstance(value, bool):
+        return value
+    if value is None or is_missing(value):
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    text = re.sub(r"\s+", "_", text)
+    return text
+
+
+def as_bool(value):
+    value = normalize_value(value)
+    if value in (True, "true", "yes", "1"):
+        return True
+    if value in (False, "false", "no", "0"):
+        return False
+    return None
+
+
+# -----------------------------
+# Load the Excel knowledge base
+# -----------------------------
+
 @st.cache_data
+
 def load_knowledge_base():
-    knowledge_base = pd.read_excel(
+    if not EXCEL_FILE.exists():
+        raise FileNotFoundError(f"Excel file not found: {EXCEL_FILE}")
+
+    knowledge = pd.read_excel(
         EXCEL_FILE,
-        sheet_name="Knowledge_Base"
+        sheet_name="Knowledge_Base",
+        engine="openpyxl",
+    )
+    rules = pd.read_excel(
+        EXCEL_FILE,
+        sheet_name="Inference_Rules",
+        engine="openpyxl",
     )
 
-    inference_rules = pd.read_excel(
-        EXCEL_FILE,
-        sheet_name="Inference_Rules"
-    )
+    required_knowledge_columns = {"Knowledge_ID"}
+    required_rule_columns = {
+        "Rule_ID", "Rule_Name", "IF_Condition", "THEN_Result", "Knowledge_ID"
+    }
 
-    return knowledge_base, inference_rules
+    missing_knowledge = required_knowledge_columns - set(knowledge.columns)
+    missing_rules = required_rule_columns - set(rules.columns)
+
+    if missing_knowledge:
+        raise ValueError(
+            "Knowledge_Base is missing columns: " + ", ".join(sorted(missing_knowledge))
+        )
+    if missing_rules:
+        raise ValueError(
+            "Inference_Rules is missing columns: " + ", ".join(sorted(missing_rules))
+        )
+
+    return knowledge, rules
 
 
 try:
     knowledge_base, inference_rules = load_knowledge_base()
-
-except Exception as e:
+except Exception as error:
     st.error("Unable to load the Excel knowledge base.")
-    st.error(f"Error details: {e}")
+    st.exception(error)
     st.stop()
 
 
-# ==========================================
-# Expert System Inference Engine
-# ==========================================
+# -----------------------------
+# Safe IF-condition parser
+# Supports: AND, OR, parentheses, =, ==, !=, >, <, >=, <=, IN [a,b]
+# No eval() or exec() is used.
+# -----------------------------
 
-def infer_rules(
+TOKEN_PATTERN = re.compile(
+    r"\s*(>=|<=|!=|==|=|>|<|\(|\)|\[|\]|,|"
+    r"\bAND\b|\bOR\b|\bIN\b|"
+    r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|"
+    r"-?\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+
+
+def tokenize_condition(condition):
+    tokens = []
+    position = 0
+    condition = str(condition).strip()
+
+    while position < len(condition):
+        match = TOKEN_PATTERN.match(condition, position)
+        if not match:
+            # Only whitespace may remain at the end.
+            if condition[position:].strip() == "":
+                break
+            raise ValueError(
+                f"Unsupported syntax near: {condition[position:position + 30]}"
+            )
+        tokens.append(match.group(1))
+        position = match.end()
+
+    return tokens
+
+
+class ConditionParser:
+    def __init__(self, tokens, facts):
+        self.tokens = tokens
+        self.facts = facts
+        self.position = 0
+
+    def peek(self):
+        if self.position >= len(self.tokens):
+            return None
+        return self.tokens[self.position]
+
+    def take(self):
+        token = self.peek()
+        if token is None:
+            raise ValueError("Unexpected end of condition")
+        self.position += 1
+        return token
+
+    def accept(self, expected):
+        token = self.peek()
+        if token is not None and token.upper() == expected:
+            self.position += 1
+            return True
+        return False
+
+    def parse(self):
+        result = self.parse_or()
+        if self.peek() is not None:
+            raise ValueError(f"Unexpected token: {self.peek()}")
+        return bool(result)
+
+    def parse_or(self):
+        result = self.parse_and()
+        while self.accept("OR"):
+            right = self.parse_and()
+            result = bool(result) or bool(right)
+        return result
+
+    def parse_and(self):
+        result = self.parse_atom()
+        while self.accept("AND"):
+            right = self.parse_atom()
+            result = bool(result) and bool(right)
+        return result
+
+    def parse_atom(self):
+        if self.accept("("):
+            result = self.parse_or()
+            if not self.accept(")"):
+                raise ValueError("Missing closing parenthesis")
+            return result
+
+        field = self.take()
+        if field.upper() in {"AND", "OR", "IN"}:
+            raise ValueError(f"Expected a field name, found {field}")
+
+        operator = self.take().upper()
+        if operator == "IN":
+            if not self.accept("["):
+                raise ValueError("Expected '[' after IN")
+            choices = []
+            if not self.accept("]"):
+                while True:
+                    choices.append(self.parse_value())
+                    if self.accept("]"):
+                        break
+                    if not self.accept(","):
+                        raise ValueError("Expected ',' or ']' in IN list")
+            left = self.facts.get(field)
+            if left is None:
+                return False
+            return any(self.values_equal(left, choice) for choice in choices)
+
+        right = self.parse_value()
+        left = self.facts.get(field)
+        if left is None:
+            return False
+
+        if operator in ("=", "=="):
+            return self.values_equal(left, right)
+        if operator == "!=":
+            return not self.values_equal(left, right)
+
+        try:
+            left_number = float(left)
+            right_number = float(right)
+        except (TypeError, ValueError):
+            return False
+
+        if operator == ">":
+            return left_number > right_number
+        if operator == "<":
+            return left_number < right_number
+        if operator == ">=":
+            return left_number >= right_number
+        if operator == "<=":
+            return left_number <= right_number
+
+        raise ValueError(f"Unsupported operator: {operator}")
+
+    def parse_value(self):
+        token = self.take()
+
+        if token.startswith("'") or token.startswith('"'):
+            return normalize_value(token[1:-1])
+
+        lower = token.lower()
+        if lower == "true":
+            return True
+        if lower == "false":
+            return False
+
+        if re.fullmatch(r"-?\d+(?:\.\d+)?", token):
+            number = float(token)
+            return int(number) if number.is_integer() else number
+
+        # In expressions such as new_amount > old_amount, resolve a
+        # right-hand identifier from facts when it is an existing field.
+        if token in self.facts:
+            return self.facts[token]
+
+        # Otherwise it is a literal, e.g. current_account or term.
+        return normalize_value(token)
+
+    @staticmethod
+    def values_equal(left, right):
+        left_bool = as_bool(left)
+        right_bool = as_bool(right)
+        if left_bool is not None or right_bool is not None:
+            return left_bool is not None and right_bool is not None and left_bool == right_bool
+        return normalize_value(left) == normalize_value(right)
+
+
+def evaluate_condition(condition, facts):
+    if not clean_value(condition):
+        return False
+    tokens = tokenize_condition(condition)
+    return ConditionParser(tokens, facts).parse()
+
+
+# -----------------------------
+# Convert the current UI answers into rule facts
+# -----------------------------
+
+def build_transaction_facts(
     account_type,
     principal_guaranteed,
     return_type,
-    mudarabah
+    mudarabah,
 ):
-    """
-    Match the user's transaction facts against the
-    expert system's predefined inference conditions.
+    is_current = account_type == "Current / Demand Account"
+    is_deposit = account_type == "Term / Savings Deposit"
+    is_investment = account_type == "Investment Account"
+    is_debt = account_type == "Debt / Late Payment"
 
-    Returns a list of matching (Rule_ID, Knowledge_ID) pairs.
-    """
+    fixed_interest = return_type == "Fixed / Pre-agreed Interest"
+    actual_profit = return_type == "Actual Profit Share"
+    debt_extension_amount = return_type == "Additional Amount for Extending Debt"
+    capital_guarantee = principal_guaranteed == "Yes"
+    mudarabah_yes = mudarabah == "Yes"
 
-    matched_rules = []
+    # A Mudarabah claim is relevant only to investment/deposit products;
+    # an unrelated Yes answer must not trigger a Mudarabah rule on a debt case.
+    mudarabah_product = (is_investment or is_deposit) and mudarabah_yes
 
-    def add_rule(rule_id, knowledge_id):
-        rule = (rule_id, knowledge_id)
-
-        if rule not in matched_rules:
-            matched_rules.append(rule)
-
-    # ------------------------------------------
-    # Current / Demand Account
-    # ------------------------------------------
-
-    if account_type == "Current / Demand Account":
-
-        # A current account is generally treated as a loan
-        add_rule("R001", "KB001")
-
-        # Fixed interest is an additional prohibited issue
-        if return_type == "Fixed / Pre-agreed Interest":
-            add_rule("R002", "KB002")
-
-    # ------------------------------------------
-    # Term / Savings Deposit
-    # ------------------------------------------
-
-    elif account_type == "Term / Savings Deposit":
-
-        if return_type == "Fixed / Pre-agreed Interest":
-            add_rule("R003", "KB003")
-
-        elif (
-            return_type == "Actual Profit Share"
-            and mudarabah == "Yes"
-            and principal_guaranteed == "No"
-        ):
-            add_rule("R004", "KB004")
-
-    # ------------------------------------------
-    # Investment Account
-    # ------------------------------------------
-
-    elif account_type == "Investment Account":
-
-        # Guaranteed capital or fixed return in Mudarabah
-        if mudarabah == "Yes" and (
-            principal_guaranteed == "Yes"
-            or return_type == "Fixed / Pre-agreed Interest"
-        ):
-            add_rule("R011", "KB011")
-
-        # Genuine profit-sharing investment
-        elif (
-            mudarabah == "Yes"
-            and principal_guaranteed == "No"
-            and return_type == "Actual Profit Share"
-        ):
-            add_rule("R004", "KB004")
-
-    # ------------------------------------------
-    # Debt / Late Payment
-    # ------------------------------------------
-
-    elif account_type == "Debt / Late Payment":
-
-        if return_type == "Additional Amount for Extending Debt":
-            add_rule("R010", "KB010")
-
-    # ------------------------------------------
-    # No matching specific rule
-    # ------------------------------------------
-
-    if not matched_rules:
-        add_rule("R012", "KB012")
-
-    return matched_rules
+    facts = {
+        "account_type": (
+            "current_account" if is_current else
+            "term_savings" if is_deposit else
+            "investment_account" if is_investment else
+            "debt_late_payment" if is_debt else
+            "other"
+        ),
+        "deposit_type": "term" if is_deposit else None,
+        # Current accounts are repayable on demand by their nature.
+        "bank_repayment_obligation": True if is_current else (capital_guarantee if principal_guaranteed != "Not Sure" else None),
+        "stipulated_interest": fixed_interest,
+        "genuine_mudarabah": bool(mudarabah_product and actual_profit and not capital_guarantee),
+        "bank_guarantees_capital": capital_guarantee if principal_guaranteed != "Not Sure" else None,
+        "claimed_mudarabah": mudarabah_product,
+        "fixed_guaranteed_return": fixed_interest,
+        "capital_guarantee_by_mudarib": bool(mudarabah_product and capital_guarantee),
+        "debt_due": is_debt,
+        "extension_of_term": debt_extension_amount,
+        "extra_amount_for_extension": debt_extension_amount,
+        "required_facts_missing": (
+            account_type == "Other / Not Sure"
+            or principal_guaranteed == "Not Sure"
+            or return_type == "Other / Not Sure"
+            or mudarabah == "Not Sure"
+        ),
+    }
+    return facts
 
 
-# ==========================================
-# Retrieve Rule and Knowledge Records
-# ==========================================
+# -----------------------------
+# Data-driven inference engine
+# -----------------------------
 
-def get_rule_record(rule_id):
-    result = inference_rules[
-        inference_rules["Rule_ID"].astype(str) == str(rule_id)
-    ]
+def infer_rules(facts, rules_table):
+    matched = []
+    for _, rule in rules_table.iterrows():
+        rule_id = clean_value(rule.get("Rule_ID"))
+        knowledge_id = clean_value(rule.get("Knowledge_ID"))
+        condition = clean_value(rule.get("IF_Condition"))
 
-    if result.empty:
-        return None
+        if not rule_id or not knowledge_id or not condition:
+            continue
 
-    return result.iloc[0]
+        try:
+            if evaluate_condition(condition, facts):
+                matched.append((rule_id, knowledge_id, rule))
+        except Exception as error:
+            # A malformed rule should not crash the whole application.
+            st.warning(f"Rule {rule_id} could not be evaluated: {error}")
 
+    # R012 is a knowledge-base safeguard. Use it when the user explicitly
+    # indicates missing information, or when no specific rule matches.
+    if not matched:
+        fallback = rules_table[
+            rules_table["Rule_ID"].astype(str).str.strip() == "R012"
+        ]
+        if not fallback.empty:
+            rule = fallback.iloc[0]
+            matched.append(("R012", clean_value(rule.get("Knowledge_ID")), rule))
+
+    return matched
+
+
+# -----------------------------
+# Retrieve linked knowledge records
+# -----------------------------
 
 def get_knowledge_record(knowledge_id):
-    result = knowledge_base[
-        knowledge_base["Knowledge_ID"].astype(str)
-        == str(knowledge_id)
+    rows = knowledge_base[
+        knowledge_base["Knowledge_ID"].astype(str).str.strip() == str(knowledge_id).strip()
     ]
-
-    if result.empty:
-        return None
-
-    return result.iloc[0]
+    return None if rows.empty else rows.iloc[0]
 
 
-# ==========================================
-# User Interface
-# ==========================================
+def display_field(record, column, label):
+    if record is None or column not in record.index:
+        return
+    value = clean_value(record.get(column))
+    if value:
+        st.write(f"**{label}:** {value}")
+
+
+# -----------------------------
+# User interface
+# -----------------------------
 
 st.title("Islamic Jurisprudence Expert System")
 st.subheader("Bank Transactions")
-
 st.write(
     "A rule-based expert system for analyzing bank transactions "
     "using documented Islamic jurisprudential resolutions."
 )
-
 st.info(
     "This system analyzes transaction facts against its knowledge base. "
     "It is an academic decision-support tool and does not issue new fatwas."
 )
-
-
-# ==========================================
-# Transaction Inputs
-# ==========================================
 
 st.header("Transaction Details")
 
@@ -199,27 +413,18 @@ account_type = st.selectbox(
         "Term / Savings Deposit",
         "Investment Account",
         "Debt / Late Payment",
-        "Other / Not Sure"
-    ]
+        "Other / Not Sure",
+    ],
 )
 
 madhhab = st.selectbox(
     "Select a Madhhab:",
-    [
-        "Hanafi",
-        "Maliki",
-        "Shafi'i",
-        "Hanbali"
-    ]
+    ["Hanafi", "Maliki", "Shafi'i", "Hanbali"],
 )
 
 principal_guaranteed = st.selectbox(
     "Does the bank guarantee returning the original capital?",
-    [
-        "Yes",
-        "No",
-        "Not Sure"
-    ]
+    ["Yes", "No", "Not Sure"],
 )
 
 return_type = st.selectbox(
@@ -229,185 +434,87 @@ return_type = st.selectbox(
         "Actual Profit Share",
         "No Return",
         "Additional Amount for Extending Debt",
-        "Other / Not Sure"
-    ]
+        "Other / Not Sure",
+    ],
 )
 
 mudarabah = st.selectbox(
     "Is the transaction based on a Mudarabah investment contract?",
-    [
-        "Yes",
-        "No",
-        "Not Sure"
-    ]
+    ["Yes", "No", "Not Sure"],
 )
 
-
-# ==========================================
-# Run Expert System
-# ==========================================
-
 if st.button("Analyze Transaction", type="primary"):
-
-    applied_rules = infer_rules(
+    facts = build_transaction_facts(
         account_type,
         principal_guaranteed,
         return_type,
-        mudarabah
+        mudarabah,
     )
+    applied_rules = infer_rules(facts, inference_rules)
 
     st.header("Expert System Analysis")
-
     st.write(f"**Selected Madhhab:** {madhhab}")
-
     st.write(f"**Transaction Type:** {account_type}")
-
     st.write(f"**Matched Rules:** {len(applied_rules)}")
-
     st.divider()
 
-    for index, (rule_id, knowledge_id) in enumerate(
-        applied_rules,
-        start=1
-    ):
-
-        rule_record = get_rule_record(rule_id)
-
+    for index, (rule_id, knowledge_id, rule_record) in enumerate(applied_rules, start=1):
         knowledge_record = get_knowledge_record(knowledge_id)
-
         st.subheader(f"Result {index}")
-
-        if rule_record is not None:
-
-            st.write(f"**Applied Rule:** {rule_id}")
-
-            rule_name = rule_record.get("Rule_Name", "")
-
-            if pd.notna(rule_name):
-                st.write(f"**Rule Name:** {rule_name}")
-
-            rule_condition = rule_record.get("IF_Condition", "")
-
-            if pd.notna(rule_condition):
-                st.write(f"**Rule Condition:** {rule_condition}")
-
-            rule_result = rule_record.get("THEN_Result", "")
-
-            if pd.notna(rule_result):
-                st.write(f"**Rule Result:** {rule_result}")
-
-        else:
-            st.warning(
-                f"Inference rule {rule_id} was not found "
-                "in the Excel Inference_Rules sheet."
-            )
+        st.write(f"**Applied Rule:** {rule_id}")
+        display_field(rule_record, "Rule_Name", "Rule Name")
+        display_field(rule_record, "IF_Condition", "Rule Condition")
+        display_field(rule_record, "THEN_Result", "Rule Result")
 
         if knowledge_record is not None:
-
-            classification = knowledge_record.get(
+            display_field(
+                knowledge_record,
                 "Fiqh_Classification_or_Ruling",
-                "Not Available"
+                "Fiqh Classification / Ruling",
             )
-
-            st.write(f"**Fiqh Classification / Ruling:** {classification}")
-
-            english_explanation = knowledge_record.get(
-                "English_Explanation",
-                ""
-            )
-
-            if pd.notna(english_explanation):
+            explanation = clean_value(knowledge_record.get("English_Explanation"))
+            if explanation:
                 st.write("**Explanation:**")
-                st.write(english_explanation)
+                st.write(explanation)
 
-            arabic_summary = knowledge_record.get(
-                "Arabic_Source_Summary",
-                ""
-            )
-
-            if pd.notna(arabic_summary):
+            arabic_summary = clean_value(knowledge_record.get("Arabic_Source_Summary"))
+            if arabic_summary:
                 st.write("**Arabic Source Summary:**")
                 st.write(arabic_summary)
 
-            authority_name = knowledge_record.get(
-                "Authority_Name",
-                ""
-            )
+            display_field(knowledge_record, "Authority_Name", "Authority")
+            display_field(knowledge_record, "Source_Title", "Source Title")
+            display_field(knowledge_record, "Resolution_or_Section", "Resolution / Section")
 
-            if pd.notna(authority_name):
-                st.write(f"**Authority:** {authority_name}")
+            source_url = clean_value(knowledge_record.get("Official_Source_URL"))
+            if source_url:
+                urls = [url.strip() for url in source_url.split(";") if url.strip()]
+                links = " | ".join(f"[Open Source {i + 1}]({url})" for i, url in enumerate(urls))
+                st.markdown(f"**Source Link:** {links}")
 
-            source_title = knowledge_record.get(
-                "Source_Title",
-                ""
-            )
-
-            if pd.notna(source_title):
-                st.write(f"**Source Title:** {source_title}")
-
-            resolution_section = knowledge_record.get(
-                "Resolution_or_Section",
-                ""
-            )
-
-            if pd.notna(resolution_section):
-                st.write(f"**Resolution / Section:** {resolution_section}")
-
-            source_url = knowledge_record.get(
-                "Official_Source_URL",
-                ""
-            )
-
-            if pd.notna(source_url) and str(source_url).strip():
-                st.markdown(f"**Source Link:** [Open Source]({source_url})")
-
-            evidence_status = knowledge_record.get(
-                "Evidence_Status",
-                ""
-            )
-
-            if pd.notna(evidence_status):
-                st.write(f"**Evidence Status:** {evidence_status}")
-
-            attribution_note = knowledge_record.get(
-                "Madhhab_Attribution_Note",
-                ""
-            )
-
-            if pd.notna(attribution_note):
+            display_field(knowledge_record, "Evidence_Status", "Evidence Status")
+            attribution_note = clean_value(knowledge_record.get("Madhhab_Attribution_Note"))
+            if attribution_note:
                 st.caption(attribution_note)
-
         else:
             st.warning(
-                f"Knowledge record {knowledge_id} was not found "
-                "in the Excel Knowledge_Base sheet."
+                f"Knowledge record {knowledge_id} was not found in the Excel Knowledge_Base sheet."
             )
 
         st.divider()
 
-    # ==========================================
-    # Madhhab Attribution Disclaimer
-    # ==========================================
-
     st.warning(
         "The selected Madhhab is recorded for academic research context. "
-        "Contemporary collective resolutions are not automatically "
-        "attributed to a specific Madhhab. The displayed ruling depends "
-        "on the source and evidence recorded in the knowledge base."
+        "Contemporary collective resolutions are not automatically attributed "
+        "to a specific Madhhab. The displayed ruling depends on the source and "
+        "evidence recorded in the knowledge base."
     )
-
     st.caption(
         "The system provides rule-based analysis of documented rulings. "
         "It does not replace qualified scholars or issue independent fatwas."
     )
 
-
-# ==========================================
-# Footer
-# ==========================================
-
 st.divider()
-
 st.caption(
     "Artificial Intelligence Small Project | "
     "Rule-Based Islamic Jurisprudence Expert System"
