@@ -1,89 +1,74 @@
+import pandas as pd
+from pathlib import Path
 
-KNOWLEDGE_BASE = {
-    "Bank Interest": {
-        "Hanafi": {
-            "ruling": "Prohibited (Haram)",
-            "explanation": "A bank deposit that guarantees the principal and pays a pre-agreed interest is classified as a usurious loan.",
-            "arabic_fatwa": "الودائع التي تدفع لها فوائد هي قروض ربوية محرمة.",
-            "source": "International Islamic Fiqh Academy, Resolution 86 (3/9), 1995",
-            "source_url": "https://iifa-aifi.org/1992.html",
-            "source_type": "Contemporary collective ruling",
-            "madhhab_note": "This is a contemporary collective resolution, not an individual ruling attributed specifically to the Hanafi school."
-        },
-        "Maliki": {
-            "ruling": "Prohibited (Haram)",
-            "explanation": "A guaranteed bank deposit with a stipulated interest return is classified as a usurious loan.",
-            "arabic_fatwa": "الودائع التي تدفع لها فوائد هي قروض ربوية محرمة.",
-            "source": "International Islamic Fiqh Academy, Resolution 86 (3/9), 1995",
-            "source_url": "https://iifa-aifi.org/1992.html",
-            "source_type": "Contemporary collective ruling",
-            "madhhab_note": "This is a contemporary collective resolution, not an individual ruling attributed specifically to the Maliki school."
-        },
-        "Shafi'i": {
-            "ruling": "Prohibited (Haram)",
-            "explanation": "A guaranteed bank deposit with a stipulated interest return is classified as a usurious loan.",
-            "arabic_fatwa": "الودائع التي تدفع لها فوائد هي قروض ربوية محرمة.",
-            "source": "International Islamic Fiqh Academy, Resolution 86 (3/9), 1995",
-            "source_url": "https://iifa-aifi.org/1992.html",
-            "source_type": "Contemporary collective ruling",
-            "madhhab_note": "This is a contemporary collective resolution, not an individual ruling attributed specifically to the Shafi'i school."
-        },
-        "Hanbali": {
-            "ruling": "Prohibited (Haram)",
-            "explanation": "A guaranteed bank deposit with a stipulated interest return is classified as a usurious loan.",
-            "arabic_fatwa": "الودائع التي تدفع لها فوائد هي قروض ربوية محرمة.",
-            "source": "International Islamic Fiqh Academy, Resolution 86 (3/9), 1995",
-            "source_url": "https://iifa-aifi.org/1992.html",
-            "source_type": "Contemporary collective ruling",
-            "madhhab_note": "This is a contemporary collective resolution, not an individual ruling attributed specifically to the Hanbali school."
-        }
-    },
+EXCEL_FILE = Path(__file__).parent / "database1.xlsx"
 
-    "Bank Deposits": {
-        "Hanafi": {
-            "ruling": "Depends on the deposit contract",
-            "explanation": "A current account is treated as a loan to the bank. An interest-bearing deposit is prohibited. A genuine Sharia-compliant profit-sharing investment account is treated as Mudarabah.",
-            "arabic_fatwa": "الحساب الجاري قرض بالمنظور الفقهي، والوديعة التي تدفع لها فوائد قرض ربوي محرم، وحساب الاستثمار القائم على حصة من الربح رأس مال مضاربة.",
-            "source": "International Islamic Fiqh Academy, Resolution 86 (3/9), 1995",
-            "source_url": "https://iifa-aifi.org/1992.html",
-            "source_type": "Contemporary collective ruling",
-            "madhhab_note": "The resolution is collective and contemporary; it is not presented as a separate Hanafi fatwa."
-        },
-        "Maliki": {
-            "ruling": "Depends on the deposit contract",
-            "explanation": "A current account is treated as a loan to the bank. An interest-bearing deposit is prohibited. A genuine Sharia-compliant profit-sharing investment account is treated as Mudarabah.",
-            "arabic_fatwa": "الحساب الجاري قرض بالمنظور الفقهي، والوديعة التي تدفع لها فوائد قرض ربوي محرم، وحساب الاستثمار القائم على حصة من الربح رأس مال مضاربة.",
-            "source": "International Islamic Fiqh Academy, Resolution 86 (3/9), 1995",
-            "source_url": "https://iifa-aifi.org/1992.html",
-            "source_type": "Contemporary collective ruling",
-            "madhhab_note": "The resolution is collective and contemporary; it is not presented as a separate Maliki fatwa."
-        },
-        "Shafi'i": {
-            "ruling": "Depends on the deposit contract",
-            "explanation": "A current account is treated as a loan to the bank. An interest-bearing deposit is prohibited. A genuine Sharia-compliant profit-sharing investment account is treated as Mudarabah.",
-            "arabic_fatwa": "الحساب الجاري قرض بالمنظور الفقهي، والوديعة التي تدفع لها فوائد قرض ربوي محرم، وحساب الاستثمار القائم على حصة من الربح رأس مال مضاربة.",
-            "source": "International Islamic Fiqh Academy, Resolution 86 (3/9), 1995",
-            "source_url": "https://iifa-aifi.org/1992.html",
-            "source_type": "Contemporary collective ruling",
-            "madhhab_note": "The resolution is collective and contemporary; it is not presented as a separate Shafi'i fatwa."
-        },
-        "Hanbali": {
-            "ruling": "Depends on the deposit contract",
-            "explanation": "A current account is treated as a loan to the bank. An interest-bearing deposit is prohibited. A genuine Sharia-compliant profit-sharing investment account is treated as Mudarabah.",
-            "arabic_fatwa": "الحساب الجاري قرض بالمنظور الفقهي، والوديعة التي تدفع لها فوائد قرض ربوي محرم، وحساب الاستثمار القائم على حصة من الربح رأس مال مضاربة.",
-            "source": "International Islamic Fiqh Academy, Resolution 86 (3/9), 1995",
-            "source_url": "https://iifa-aifi.org/1992.html",
-            "source_type": "Contemporary collective ruling",
-            "madhhab_note": "The resolution is collective and contemporary; it is not presented as a separate Hanbali fatwa."
-        }
-    }
-}
+
+def load_knowledge_base():
+    if not EXCEL_FILE.exists():
+        return pd.DataFrame()
+
+    try:
+        sheets = pd.read_excel(
+            EXCEL_FILE,
+            sheet_name=None
+        )
+
+        if "Knowledge_Base" in sheets:
+            return sheets["Knowledge_Base"]
+
+        for sheet in sheets.values():
+            if not sheet.empty:
+                return sheet
+
+        return pd.DataFrame()
+
+    except Exception:
+        return pd.DataFrame()
 
 
 def get_ruling(issue, madhhab):
-    issue_data = KNOWLEDGE_BASE.get(issue)
+    data = load_knowledge_base()
 
-    if issue_data is None:
+    if data.empty:
         return None
 
-    return issue_data.get(madhhab)
+    data.columns = [
+        str(column).strip().lower()
+        for column in data.columns
+    ]
+
+    topic_columns = [
+        column for column in data.columns
+        if any(word in column for word in [
+            "topic", "issue", "scenario", "subject"
+        ])
+    ]
+
+    if not topic_columns:
+        return None
+
+    keywords = {
+        "Bank Interest": ["interest", "bank interest", "فائدة"],
+        "Bank Deposits": ["deposit", "deposits", "وديعة"],
+    }
+
+    search_words = keywords.get(issue, [issue.lower()])
+
+    for _, row in data.iterrows():
+        row_text = " ".join(
+            str(row[column]).lower()
+            for column in topic_columns
+        )
+
+        if any(word.lower() in row_text for word in search_words):
+            return {
+                "ruling": row.get("ruling", row.get("classification", "See record")),
+                "explanation": row.get("english_explanation", row.get("explanation", "")),
+                "arabic_fatwa": row.get("arabic_summary", row.get("arabic_ruling", "")),
+                "source": row.get("source_name", row.get("source", "")),
+                "source_url": row.get("official_url", ""),
+                "madhhab_note": row.get("madhhab_attribution_note", "Collective contemporary ruling; not a separate madhhab fatwa.")
+            }
+
+    return None
